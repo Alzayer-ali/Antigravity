@@ -89,7 +89,7 @@ public final class RuntimeInstaller {
         }
 
         // 2. Extract official Google Antigravity ARM64 language_server binary
-        extractGzipAsset(assets, ASSET_ROOT + "/language_server.gz", languageServer);
+        extractZipAsset(assets, ASSET_ROOT + "/language_server.zip", binDir);
         if (!languageServer.setExecutable(true, true)) {
             LogBuffer.append(TAG, "Warning: could not chmod language_server");
         }

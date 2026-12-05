@@ -167,7 +167,7 @@ def verify_elf_aarch64(binary_path: Path) -> None:
     print(f"[verified] {binary_path.name} is valid ELF64 AArch64")
 
 
-def extract_language_server(tarball_path: Path, out_gz_path: Path) -> str:
+def extract_language_server(tarball_path: Path, out_zip_path: Path) -> str:
     with tarfile.open(tarball_path, "r:gz") as tf:
         target = None
         for member in tf.getmembers():
@@ -189,8 +189,8 @@ def extract_language_server(tarball_path: Path, out_gz_path: Path) -> str:
             raw_sha256 = sha256_file(extracted)
             print(f"[sha256] language_server (uncompressed): {raw_sha256}")
 
-            with extracted.open("rb") as src_f, gzip.open(out_gz_path, "wb", compresslevel=6) as gz_f:
-                shutil.copyfileobj(src_f, gz_f, length=1024 * 1024)
+            with zipfile.ZipFile(out_zip_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
+                zf.write(extracted, arcname="language_server")
 
     return raw_sha256
 
@@ -316,8 +316,8 @@ def main() -> int:
         tarball_sha = download_file(tarball_url, tarball_path)
         manifest_sha = verify_optional_google_manifest(tarball_url, tarball_sha)
 
-        ls_gz_path = out_dir / "language_server.gz"
-        ls_raw_sha = extract_language_server(tarball_path, ls_gz_path)
+        ls_zip_path = out_dir / "language_server.zip"
+        ls_raw_sha = extract_language_server(tarball_path, ls_zip_path)
 
         glibc_zip = out_dir / "glibc-arm64.zip"
         ca_certs = out_dir / "ca-certificates.crt"
@@ -330,7 +330,7 @@ def main() -> int:
         "antigravity_tarball_sha256": tarball_sha,
         "antigravity_manifest_verified_sha256": manifest_sha,
         "language_server_sha256": ls_raw_sha,
-        "language_server_gz_sha256": sha256_file(ls_gz_path),
+        "language_server_zip_sha256": sha256_file(ls_zip_path),
         "glibc_zip_sha256": sha256_file(glibc_zip),
         **debian_info,
     }
