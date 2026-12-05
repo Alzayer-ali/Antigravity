@@ -23,7 +23,25 @@ permissions:
   contents: read
 
 jobs:
+  test-runtime-arm64:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - name: Checkout source code
+        uses: actions/checkout@v4
+
+      - name: Run pre-build security gate
+        run: python3 scripts/verify_apk_security.py
+
+      - name: Fetch official Google Antigravity ARM64 & Debian ARM64 glibc runtime
+        env:
+          ANTIGRAVITY_URL: ${{ github.event.inputs.antigravity_url }}
+        run: python3 scripts/fetch_official_runtime.py
+
+      - name: Run native ARM64 runtime smoke test
+        run: python3 scripts/test_runtime_arm64.py
+
   security-and-build:
+    needs: test-runtime-arm64
     runs-on: ubuntu-latest
     steps:
       - name: Checkout source code
@@ -50,11 +68,6 @@ jobs:
 
       - name: Display runtime provenance manifest
         run: cat app/src/main/assets/runtime/runtime-manifest.json
-
-      - name: Run ARM64 runtime smoke test (QEMU aarch64)
-        run: |
-          sudo apt-get update -qq && sudo apt-get install -y -qq qemu-user-static
-          python3 scripts/test_runtime_arm64.py
 
       - name: Build APK
         env:
