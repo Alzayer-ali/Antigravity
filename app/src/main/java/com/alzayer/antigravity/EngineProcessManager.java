@@ -95,6 +95,13 @@ public final class EngineProcessManager {
         Process p = pb.start();
         process = p;
 
+        // Close stdin immediately: language_server reads optional startup metadata
+        // from stdin until EOF before starting its local HTTPS listener.
+        try {
+            p.getOutputStream().close();
+        } catch (IOException ignored) {
+        }
+
         Thread logReader = new Thread(() -> readProcessOutput(p), "agy-log-reader");
         logReader.setDaemon(true);
         logReader.start();

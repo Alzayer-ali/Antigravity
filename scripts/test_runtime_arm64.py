@@ -100,15 +100,11 @@ def main() -> int:
             cmd,
             cwd=str(home_dir),
             env=env,
-            stdin=subprocess.PIPE,
+            stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
         )
-
-        # Close stdin immediately so if it waits on stdin EOF, we observe it cleanly
-        if proc.stdin:
-            proc.stdin.close()
 
         deadline = time.time() + 15.0
         ready = False
@@ -122,15 +118,17 @@ def main() -> int:
             except OSError:
                 time.sleep(0.3)
 
+        http_ok = False
         if ready:
             print(f"[OK] TCP port 127.0.0.1:{port} is LISTENING!")
             ctx = ssl._create_unverified_context()
             try:
                 with urllib.request.urlopen(f"https://127.0.0.1:{port}/", context=ctx, timeout=5) as resp:
-                    body = resp.read(500).decode("utf-8", errors="replace")
-                    print(f"[OK] HTTPS GET / -> status={resp.status}, body_preview={body[:200]!r}")
+                    body = resp.read(1024).decode("utf-8", errors="replace")
+                    print(f"[OK] HTTPS GET / -> status={resp.status}, body_preview={body[:220]!r}")
+                    http_ok = (resp.status == 200 and "<!doctype html>" in body.lower())
             except Exception as e:
-                print(f"[WARN] HTTPS GET failed: {e}")
+                print(f"[FAIL] HTTPS GET failed: {e}")
 
         proc.terminate()
         try:
@@ -141,7 +139,7 @@ def main() -> int:
 
         print("=== [3] language_server output ===")
         print(out[-4000:] if out else "(no output)")
-        return 0 if ready else 1
+        return 0 if (ready and http_ok) else 1
 
 
 if __name__ == "__main__":
