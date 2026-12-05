@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """
 Fetches ONLY official runtime components for Antigravity Android directly from
-Google and Debian servers over HTTPS, verifying strict URL allowlists, ELF
-architecture headers, and SHA-256 checksums.
+Google, Termux (Android-patched glibc), and Debian (CA certificates) over HTTPS,
+verifying strict URL allowlists, ELF64 AArch64 headers, and SHA-256 checksums.
 
 Outputs into app/src/main/assets/runtime/:
-  - language_server.gz      (official Google Antigravity Linux ARM64 binary)
-  - glibc-arm64.zip         (official Debian Bookworm ARM64 glibc + libstdc++ + zlib)
+  - language_server.zip     (official Google Antigravity Linux ARM64 binary)
+  - glibc-arm64.zip         (official Termux Android-patched ARM64 glibc + gcc-libs + zlib)
   - ca-certificates.crt     (official Debian/Mozilla root CA bundle)
   - runtime-manifest.json   (full provenance: URLs, versions, SHA-256 hashes)
 """
@@ -32,32 +32,41 @@ ALLOWED_ANTIGRAVITY_URL_RE = re.compile(
     r"^https://storage\.googleapis\.com/antigravity-public/antigravity-hub/"
     r"([0-9]+\.[0-9]+\.[0-9]+-[0-9]+)/linux-arm/Antigravity\.tar\.gz$"
 )
-DEBIAN_MIRROR = "https://deb.debian.org/debian"
-DEBIAN_PACKAGES_URL = f"{DEBIAN_MIRROR}/dists/bookworm/main/binary-arm64/Packages.gz"
-DEBIAN_REQUIRED_PACKAGES = [
-    "libc6",
-    "libstdc++6",
-    "libgcc-s1",
-    "zlib1g",
-    "ca-certificates",
+
+TERMUX_GLIBC_MIRROR = "https://packages-cf.termux.dev/apt/termux-glibc"
+TERMUX_GLIBC_PACKAGES_URL = f"{TERMUX_GLIBC_MIRROR}/dists/glibc/stable/binary-aarch64/Packages"
+TERMUX_GLIBC_REQUIRED_PACKAGES = [
+    "glibc",
+    "gcc-libs-glibc",
+    "zlib-glibc",
 ]
 
-REQUIRED_GLIBC_SONAMES = [
+DEBIAN_MIRROR = "https://deb.debian.org/debian"
+DEBIAN_PACKAGES_URL = f"{DEBIAN_MIRROR}/dists/bookworm/main/binary-arm64/Packages.gz"
+
+CRITICAL_GLIBC_SONAMES = {
     "ld-linux-aarch64.so.1",
     "libc.so.6",
     "libm.so.6",
+    "libgcc_s.so.1",
+    "libstdc++.so.6",
+    "libz.so.1",
+}
+
+OPTIONAL_GLIBC_SONAMES = [
     "libpthread.so.0",
     "libdl.so.2",
     "librt.so.1",
     "libresolv.so.2",
-    "libgcc_s.so.1",
-    "libstdc++.so.6",
-    "libz.so.1",
+    "libutil.so.1",
+    "libnss_dns.so.2",
+    "libnss_files.so.2",
 ]
 
 ALLOWED_HOSTS = {
     "antigravity.google",
     "storage.googleapis.com",
+    "packages-cf.termux.dev",
     "deb.debian.org",
 }
 
@@ -107,7 +116,6 @@ def resolve_official_antigravity_url(override_url: str | None) -> tuple[str, str
     with OPENER.open(DOWNLOAD_PAGE_URL, timeout=60) as resp:
         html = resp.read().decode("utf-8", errors="replace")
 
-    # Search directly in HTML and any referenced JS chunks on antigravity.google
     pattern = re.compile(
         r"https://storage\.googleapis\.com/antigravity-public/antigravity-hub/"
         r"([0-9]+\.[0-9]+\.[0-9]+-[0-9]+)/linux-arm/Antigravity\.tar\.gz"
@@ -116,7 +124,6 @@ def resolve_official_antigravity_url(override_url: str | None) -> tuple[str, str
     if match:
         return match.group(0), match.group(1)
 
-    # Fallback: check JS bundles hosted on antigravity.google for the download manifest URL
     script_paths = re.findall(r'src="(/[^"]+\.js)"', html)
     for rel in script_paths[:20]:
         js_url = f"https://antigravity.google{rel}"
@@ -195,53 +202,64 @@ def extract_language_server(tarball_path: Path, out_zip_path: Path) -> str:
     return raw_sha256
 
 
-def parse_debian_packages(packages_gz: Path) -> dict[str, dict[str, str]]:
-    wanted = set(DEBIAN_REQUIRED_PACKAGES)
+def parse_apt_packages_text(text: str, wanted: set[str]) -> dict[str, dict[str, str]]:
     found: dict[str, dict[str, str]] = {}
     current: dict[str, str] = {}
-
-    with gzip.open(packages_gz, "rt", encoding="utf-8", errors="replace") as f:
-        for line in f:
-            line = line.rstrip("\n")
-            if not line:
-                pkg = current.get("Package")
-                if pkg in wanted and pkg not in found:
-                    found[pkg] = current
-                current = {}
-                continue
-            if ":" in line and not line.startswith(" "):
-                k, v = line.split(":", 1)
-                current[k.strip()] = v.strip()
-        pkg = current.get("Package")
-        if pkg in wanted and pkg not in found:
-            found[pkg] = current
-
-    missing = wanted - set(found.keys())
-    if missing:
-        raise RuntimeError(f"Missing Debian ARM64 packages in index: {sorted(missing)}")
+    for line in text.splitlines():
+        if not line:
+            pkg = current.get("Package")
+            if pkg in wanted and pkg not in found:
+                found[pkg] = current
+            current = {}
+            continue
+        if ":" in line and not line.startswith(" "):
+            k, v = line.split(":", 1)
+            current[k.strip()] = v.strip()
+    pkg = current.get("Package")
+    if pkg in wanted and pkg not in found:
+        found[pkg] = current
     return found
 
 
-def build_official_glibc_and_certs(work_dir: Path, out_zip: Path, out_certs: Path) -> dict:
-    packages_gz = work_dir / "Packages.gz"
-    download_file(DEBIAN_PACKAGES_URL, packages_gz)
-    pkg_index = parse_debian_packages(packages_gz)
+def resolve_symlink_inside(candidate: Path, root: Path) -> Path | None:
+    target = candidate
+    for _ in range(10):
+        if not target.is_symlink():
+            break
+        link = os.readlink(target)
+        if os.path.isabs(link):
+            target = root / link.lstrip("/")
+        else:
+            target = target.parent / link
+    return target if target.is_file() else None
 
-    extract_root = work_dir / "debian_root"
+
+def build_termux_android_glibc(work_dir: Path, out_zip: Path) -> dict:
+    packages_txt = work_dir / "termux_glibc_Packages"
+    download_file(TERMUX_GLIBC_PACKAGES_URL, packages_txt)
+    wanted = set(TERMUX_GLIBC_REQUIRED_PACKAGES)
+    pkg_index = parse_apt_packages_text(
+        packages_txt.read_text(encoding="utf-8", errors="replace"), wanted
+    )
+    missing = wanted - set(pkg_index.keys())
+    if missing:
+        raise RuntimeError(f"Missing Termux glibc ARM64 packages in index: {sorted(missing)}")
+
+    extract_root = work_dir / "termux_glibc_root"
     extract_root.mkdir(parents=True, exist_ok=True)
     provenance = {}
 
-    for pkg_name in DEBIAN_REQUIRED_PACKAGES:
+    for pkg_name in TERMUX_GLIBC_REQUIRED_PACKAGES:
         meta = pkg_index[pkg_name]
         deb_rel = meta["Filename"]
         expected_sha = meta["SHA256"]
-        deb_url = f"{DEBIAN_MIRROR}/{deb_rel}"
+        deb_url = f"{TERMUX_GLIBC_MIRROR}/{deb_rel}"
         deb_path = work_dir / f"{pkg_name}.deb"
 
         actual_sha = download_file(deb_url, deb_path)
         if actual_sha.lower() != expected_sha.lower():
             raise RuntimeError(
-                f"Debian SHA-256 mismatch for {pkg_name}: expected={expected_sha} actual={actual_sha}"
+                f"Termux glibc SHA-256 mismatch for {pkg_name}: expected={expected_sha} actual={actual_sha}"
             )
         subprocess.run(["dpkg-deb", "-x", str(deb_path), str(extract_root)], check=True)
         provenance[pkg_name] = {
@@ -250,39 +268,52 @@ def build_official_glibc_and_certs(work_dir: Path, out_zip: Path, out_certs: Pat
             "sha256": actual_sha,
         }
 
-    # Resolve each required shared library (following symlinks inside extract_root)
-    lib_search_dirs = [
-        extract_root / "lib" / "aarch64-linux-gnu",
-        extract_root / "usr" / "lib" / "aarch64-linux-gnu",
-        extract_root / "lib",
-    ]
+    all_sonames = sorted(CRITICAL_GLIBC_SONAMES) + OPTIONAL_GLIBC_SONAMES
     bundled_libs = {}
     with zipfile.ZipFile(out_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-        for soname in REQUIRED_GLIBC_SONAMES:
+        for soname in all_sonames:
             resolved = None
-            for d in lib_search_dirs:
-                candidate = d / soname
-                if candidate.exists() or candidate.is_symlink():
-                    # Follow relative symlinks within extract_root safely
-                    target = candidate
-                    for _ in range(8):
-                        if not target.is_symlink():
-                            break
-                        link = os.readlink(target)
-                        if os.path.isabs(link):
-                            target = extract_root / link.lstrip("/")
-                        else:
-                            target = target.parent / link
-                    if target.is_file():
-                        resolved = target
-                        break
+            for match in extract_root.rglob(soname):
+                cand = resolve_symlink_inside(match, extract_root)
+                if cand is not None:
+                    resolved = cand
+                    break
             if resolved is None:
-                raise RuntimeError(f"Could not locate {soname} in official Debian ARM64 packages")
+                if soname in CRITICAL_GLIBC_SONAMES:
+                    raise RuntimeError(f"Could not locate required {soname} in Termux glibc packages")
+                continue
             verify_elf_aarch64(resolved)
             zf.write(resolved, arcname=soname)
             bundled_libs[soname] = sha256_file(resolved)
 
-    # Concatenate official Mozilla/Debian root CA certificates
+    return {
+        "termux_glibc_packages": provenance,
+        "glibc_libraries_sha256": bundled_libs,
+    }
+
+
+def build_official_ca_certs(work_dir: Path, out_certs: Path) -> dict:
+    packages_gz = work_dir / "debian_Packages.gz"
+    download_file(DEBIAN_PACKAGES_URL, packages_gz)
+    with gzip.open(packages_gz, "rt", encoding="utf-8", errors="replace") as f:
+        pkg_index = parse_apt_packages_text(f.read(), {"ca-certificates"})
+    if "ca-certificates" not in pkg_index:
+        raise RuntimeError("Could not find ca-certificates in Debian Bookworm index")
+
+    meta = pkg_index["ca-certificates"]
+    deb_url = f"{DEBIAN_MIRROR}/{meta['Filename']}"
+    expected_sha = meta["SHA256"]
+    deb_path = work_dir / "ca-certificates.deb"
+    actual_sha = download_file(deb_url, deb_path)
+    if actual_sha.lower() != expected_sha.lower():
+        raise RuntimeError(
+            f"Debian ca-certificates SHA-256 mismatch: expected={expected_sha} actual={actual_sha}"
+        )
+
+    extract_root = work_dir / "debian_certs_root"
+    extract_root.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["dpkg-deb", "-x", str(deb_path), str(extract_root)], check=True)
+
     certs_src = extract_root / "usr" / "share" / "ca-certificates" / "mozilla"
     crt_files = sorted(certs_src.glob("*.crt"))
     if len(crt_files) < 50:
@@ -294,8 +325,11 @@ def build_official_glibc_and_certs(work_dir: Path, out_zip: Path, out_certs: Pat
     print(f"[certs] Bundled {len(crt_files)} official Mozilla/Debian root CAs")
 
     return {
-        "debian_packages": provenance,
-        "glibc_libraries_sha256": bundled_libs,
+        "ca_certificates_package": {
+            "version": meta.get("Version", ""),
+            "url": deb_url,
+            "sha256": actual_sha,
+        },
         "ca_certificates_count": len(crt_files),
         "ca_certificates_sha256": sha256_file(out_certs),
     }
@@ -320,8 +354,10 @@ def main() -> int:
         ls_raw_sha = extract_language_server(tarball_path, ls_zip_path)
 
         glibc_zip = out_dir / "glibc-arm64.zip"
+        glibc_info = build_termux_android_glibc(work_dir, glibc_zip)
+
         ca_certs = out_dir / "ca-certificates.crt"
-        debian_info = build_official_glibc_and_certs(work_dir, glibc_zip, ca_certs)
+        certs_info = build_official_ca_certs(work_dir, ca_certs)
 
     manifest = {
         "antigravity_version": semver,
@@ -332,7 +368,8 @@ def main() -> int:
         "language_server_sha256": ls_raw_sha,
         "language_server_zip_sha256": sha256_file(ls_zip_path),
         "glibc_zip_sha256": sha256_file(glibc_zip),
-        **debian_info,
+        **glibc_info,
+        **certs_info,
     }
     manifest_path = out_dir / "runtime-manifest.json"
     manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")

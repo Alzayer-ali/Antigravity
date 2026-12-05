@@ -82,10 +82,16 @@ public final class RuntimeInstaller {
         ensureDir(binDir);
         ensureDir(certDir);
 
-        // 1. Extract official Debian ARM64 glibc shared libraries
+        // 1. Extract official Termux Android-patched ARM64 glibc shared libraries
         extractZipAsset(assets, ASSET_ROOT + "/glibc-arm64.zip", glibcDir);
-        if (!ldLinux.setExecutable(true, true)) {
-            LogBuffer.append(TAG, "Warning: could not chmod ld-linux-aarch64.so.1");
+        File[] glibcFiles = glibcDir.listFiles();
+        if (glibcFiles != null) {
+            for (File f : glibcFiles) {
+                if (f.isFile()) {
+                    //noinspection ResultOfMethodCallIgnored
+                    f.setExecutable(true, true);
+                }
+            }
         }
 
         // 2. Extract official Google Antigravity ARM64 language_server binary

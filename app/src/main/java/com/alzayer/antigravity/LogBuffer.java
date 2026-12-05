@@ -25,6 +25,7 @@ public final class LogBuffer {
             return;
         }
         String sanitized = SECRET_PATTERN.matcher(message).replaceAll("$1$2<REDACTED>");
+        android.util.Log.i(tag, sanitized);
         String line = TIME_FMT.format(new Date()) + " [" + tag + "] " + sanitized;
         if (LINES.size() >= MAX_LINES) {
             LINES.removeFirst();

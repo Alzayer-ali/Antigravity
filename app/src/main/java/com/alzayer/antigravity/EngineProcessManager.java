@@ -85,10 +85,12 @@ public final class EngineProcessManager {
         pb.redirectErrorStream(true);
 
         Map<String, String> env = pb.environment();
+        env.remove("LD_PRELOAD");
         env.put("HOME", paths.homeDir.getAbsolutePath());
         env.put("TMPDIR", tmpDir.getAbsolutePath());
         env.put("SSL_CERT_FILE", paths.caCerts.getAbsolutePath());
         env.put("LD_LIBRARY_PATH", paths.glibcDir.getAbsolutePath());
+        env.put("GLIBC_TUNABLES", "glibc.pthread.rseq=0");
         env.put("LANG", "C.UTF-8");
 
         LogBuffer.append(TAG, "Starting language_server on 127.0.0.1:" + port);
@@ -151,8 +153,13 @@ public final class EngineProcessManager {
             } catch (InterruptedException ignored) {
                 Thread.currentThread().interrupt();
             }
-            if (!stopping && listener != null) {
-                listener.onEngineStopped("Engine exited with code " + exitCode);
+            if (!stopping) {
+                String msg = "Engine exited with code " + exitCode
+                        + (exitCode > 128 ? " (signal " + (exitCode - 128) + ")" : "");
+                LogBuffer.append(TAG, msg);
+                if (listener != null) {
+                    listener.onEngineStopped(msg);
+                }
             }
         }
     }
@@ -163,6 +170,7 @@ public final class EngineProcessManager {
             try (Socket socket = new Socket()) {
                 socket.connect(new InetSocketAddress("127.0.0.1", port), 300);
                 LogBuffer.append(TAG, "Engine listening on https://127.0.0.1:" + port);
+                android.util.Log.i(TAG, "Engine listening on https://127.0.0.1:" + port);
                 if (listener != null) {
                     listener.onEngineReady(port, "https://127.0.0.1:" + port + "/");
                 }
@@ -176,8 +184,11 @@ public final class EngineProcessManager {
                 }
             }
         }
-        if (!stopping && listener != null) {
-            listener.onEngineStopped("Timed out waiting for local engine on 127.0.0.1:" + port);
+        // Only report timeout if the process is still alive; if it exited, readProcessOutput reports the real exit code.
+        if (!stopping && p.isAlive() && listener != null) {
+            String msg = "Timed out waiting for local engine on 127.0.0.1:" + port;
+            LogBuffer.append(TAG, msg);
+            listener.onEngineStopped(msg);
         }
     }
 
