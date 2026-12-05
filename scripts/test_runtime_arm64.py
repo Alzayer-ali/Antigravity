@@ -151,8 +151,9 @@ def main() -> int:
         if help_res.returncode < 0:
             raise RuntimeError(f"Killed by signal {-help_res.returncode} under Android seccomp filter!")
 
-        # 2. Launch language_server with our app's exact flags under Android seccomp-bpf filter
+        # 2. Launch language_server with --http_server_port + --csrf_token under Android seccomp-bpf filter
         port = alloc_port()
+        csrf_token = "test-session-csrf-token-123456"
         cmd = prefix + [
             str(ld_linux),
             "--library-path", str(glibc_dir),
@@ -161,10 +162,11 @@ def main() -> int:
             "--override_ide_name", "antigravity",
             "--subclient_type", "hub",
             "--override_ide_version", "2.38.0",
-            "--https_server_port", str(port),
+            "--http_server_port", str(port),
+            "--csrf_token", csrf_token,
             "--app_data_dir", "antigravity",
         ]
-        print(f"=== [2] Starting language_server on 127.0.0.1:{port} under Android seccomp-bpf ===")
+        print(f"=== [2] Starting language_server on http://127.0.0.1:{port} under Android seccomp-bpf ===")
         proc = subprocess.Popen(
             cmd,
             cwd=str(home_dir),
@@ -191,14 +193,38 @@ def main() -> int:
         http_ok = False
         if ready:
             print(f"[OK] TCP port 127.0.0.1:{port} is LISTENING!")
-            ctx = ssl._create_unverified_context()
             try:
-                with urllib.request.urlopen(f"https://127.0.0.1:{port}/", context=ctx, timeout=5) as resp:
-                    body = resp.read(1024).decode("utf-8", errors="replace")
-                    print(f"[OK] HTTPS GET / -> status={resp.status}, body_preview={body[:220]!r}")
+                with urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=5) as resp:
+                    body = resp.read().decode("utf-8", errors="replace")
+                    print(f"[OK] HTTP GET / -> status={resp.status}, length={len(body)}")
+                    print("=== index.html ===")
+                    print(body[:2000])
                     http_ok = (resp.status == 200 and "<!doctype html>" in body.lower())
             except Exception as e:
-                print(f"[FAIL] HTTPS GET failed: {e}")
+                print(f"[FAIL] HTTP GET failed: {e}")
+
+            # Verify rendered DOM via headless Chromium if available
+            chromium = shutil.which("chromium-browser") or shutil.which("chromium") or shutil.which("google-chrome")
+            if http_ok and chromium:
+                print(f"=== [2b] Rendering UI in headless browser ({chromium}) ===")
+                url = f"http://127.0.0.1:{port}/#t={csrf_token}"
+                res = subprocess.run(
+                    [chromium, "--headless=new", "--no-sandbox", "--disable-gpu",
+                     "--virtual-time-budget=8000", "--dump-dom", url],
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                )
+                dom = res.stdout or ""
+                print(f"[browser] exit={res.returncode}, dom_len={len(dom)}")
+                print(f"[browser stderr] {(res.stderr or '')[:1000]}")
+                # Check that #root actually rendered children (not empty white screen)
+                if 'id="root"></div>' in dom or len(dom) < 800:
+                    print("[FAIL] Web UI rendered empty #root (white screen)!")
+                    print(dom[:2000])
+                    http_ok = False
+                else:
+                    print("[OK] Web UI rendered non-empty DOM inside #root!")
 
         proc.terminate()
         try:

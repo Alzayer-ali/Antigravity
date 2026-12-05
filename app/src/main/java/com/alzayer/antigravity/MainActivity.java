@@ -97,12 +97,21 @@ public final class MainActivity extends AppCompatActivity {
     }
 
     private void setupHardenedWebView() {
+        webView.setBackgroundColor(0xFF0B0F17);
         HardenedWebViewFactory.configure(webView);
         webViewClient = new HardenedWebViewClient(this, -1);
         webView.setWebViewClient(webViewClient);
 
         // Route window.open() popups (e.g., Google OAuth) strictly to Chrome Custom Tabs.
         webView.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public boolean onConsoleMessage(android.webkit.ConsoleMessage consoleMessage) {
+                if (consoleMessage != null) {
+                    LogBuffer.append("WebView", consoleMessage.messageLevel() + ": " + consoleMessage.message());
+                }
+                return super.onConsoleMessage(consoleMessage);
+            }
+
             @Override
             public boolean onCreateWindow(WebView view, boolean isDialog, boolean isUserGesture, Message resultMsg) {
                 WebView transport = new WebView(MainActivity.this);

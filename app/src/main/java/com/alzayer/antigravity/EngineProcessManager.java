@@ -56,6 +56,7 @@ public final class EngineProcessManager {
 
         int port = allocateLoopbackPort();
         activePort = port;
+        String csrfToken = java.util.UUID.randomUUID().toString();
 
         File tmpDir = new File(paths.rootDir, "tmp");
         if (!tmpDir.exists()) {
@@ -75,8 +76,10 @@ public final class EngineProcessManager {
         cmd.add("hub");
         cmd.add("--override_ide_version");
         cmd.add(paths.antigravityVersion);
-        cmd.add("--https_server_port");
+        cmd.add("--http_server_port");
         cmd.add(String.valueOf(port));
+        cmd.add("--csrf_token");
+        cmd.add(csrfToken);
         cmd.add("--app_data_dir");
         cmd.add("antigravity");
 
@@ -98,7 +101,7 @@ public final class EngineProcessManager {
         process = p;
 
         // Close stdin immediately: language_server reads optional startup metadata
-        // from stdin until EOF before starting its local HTTPS listener.
+        // from stdin until EOF before starting its local listener.
         try {
             p.getOutputStream().close();
         } catch (IOException ignored) {
@@ -108,7 +111,7 @@ public final class EngineProcessManager {
         logReader.setDaemon(true);
         logReader.start();
 
-        Thread readinessProbe = new Thread(() -> waitForPortReady(p, port), "agy-readiness-probe");
+        Thread readinessProbe = new Thread(() -> waitForPortReady(p, port, csrfToken), "agy-readiness-probe");
         readinessProbe.setDaemon(true);
         readinessProbe.start();
     }
@@ -164,15 +167,15 @@ public final class EngineProcessManager {
         }
     }
 
-    private void waitForPortReady(Process p, int port) {
+    private void waitForPortReady(Process p, int port, String csrfToken) {
         long deadline = System.currentTimeMillis() + 30_000L;
         while (!stopping && p.isAlive() && System.currentTimeMillis() < deadline) {
             try (Socket socket = new Socket()) {
                 socket.connect(new InetSocketAddress("127.0.0.1", port), 300);
-                LogBuffer.append(TAG, "Engine listening on https://127.0.0.1:" + port);
-                android.util.Log.i(TAG, "Engine listening on https://127.0.0.1:" + port);
+                LogBuffer.append(TAG, "Engine listening on http://127.0.0.1:" + port);
+                android.util.Log.i(TAG, "Engine listening on http://127.0.0.1:" + port);
                 if (listener != null) {
-                    listener.onEngineReady(port, "https://127.0.0.1:" + port + "/");
+                    listener.onEngineReady(port, "http://127.0.0.1:" + port + "/#t=" + csrfToken);
                 }
                 return;
             } catch (IOException ignored) {
