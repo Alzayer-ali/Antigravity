@@ -6,11 +6,13 @@ Verifies:
   2. language_server starts on 127.0.0.1 and serves the local HTTPS web UI (HTTP 200).
 """
 
+import ctypes
 import os
 import platform
 import shutil
 import socket
 import ssl
+import struct
 import subprocess
 import sys
 import tempfile
@@ -18,6 +20,69 @@ import time
 import urllib.request
 import zipfile
 from pathlib import Path
+
+
+def install_android_seccomp_filter() -> None:
+    """
+    Installs an AArch64 kernel seccomp-bpf filter that traps (SIGSYS) syscalls
+    blocked by Android's app Zygote policy (rseq, set_robust_list, clone3,
+    openat2, faccessat2, futex_waitv). If glibc or language_server invokes any
+    of these, the kernel immediately kills it with SIGSYS — reproducing real
+    Android behavior on native ARM64 Linux.
+    """
+    if platform.machine().lower() not in ("aarch64", "arm64"):
+        return
+
+    PR_SET_NO_NEW_PRIVS = 38
+    PR_SET_SECCOMP = 22
+    SECCOMP_MODE_FILTER = 2
+
+    BPF_LD = 0x00
+    BPF_W = 0x00
+    BPF_ABS = 0x20
+    BPF_JMP = 0x05
+    BPF_JEQ = 0x10
+    BPF_K = 0x00
+    BPF_RET = 0x06
+
+    SECCOMP_RET_ALLOW = 0x7FFF0000
+    SECCOMP_RET_TRAP = 0x00030000  # Sends SIGSYS, matching Android app seccomp
+
+    # AArch64 Linux syscall numbers blocked on Android apps
+    BLOCKED_SYSCALLS = [
+        293,  # rseq
+        99,   # set_robust_list
+        435,  # clone3
+        437,  # openat2
+        439,  # faccessat2
+        449,  # futex_waitv
+    ]
+
+    insns = [
+        # Load syscall number (offset 0 of struct seccomp_data)
+        struct.pack("HBBI", BPF_LD | BPF_W | BPF_ABS, 0, 0, 0),
+    ]
+    n = len(BLOCKED_SYSCALLS)
+    for idx, nr in enumerate(BLOCKED_SYSCALLS):
+        # If nr matches, jump to TRAP (at end: remaining checks + 1 ALLOW)
+        jump_to_trap = (n - idx)
+        insns.append(struct.pack("HBBI", BPF_JMP | BPF_JEQ | BPF_K, jump_to_trap, 0, nr))
+
+    insns.append(struct.pack("HBBI", BPF_RET | BPF_K, 0, 0, SECCOMP_RET_ALLOW))
+    insns.append(struct.pack("HBBI", BPF_RET | BPF_K, 0, 0, SECCOMP_RET_TRAP))
+
+    buf = b"".join(insns)
+    arr = (ctypes.c_ubyte * len(buf)).from_buffer_copy(buf)
+
+    class SockFprog(ctypes.Structure):
+        _fields_ = [("len", ctypes.c_ushort), ("filter", ctypes.c_void_p)]
+
+    prog = SockFprog(len(insns), ctypes.addressof(arr))
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0:
+        raise OSError(ctypes.get_errno(), "prctl(PR_SET_NO_NEW_PRIVS) failed")
+    if libc.prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, ctypes.byref(prog), 0, 0) != 0:
+        raise OSError(ctypes.get_errno(), "prctl(PR_SET_SECCOMP) failed")
 
 
 def runner_prefix() -> list[str]:
@@ -47,6 +112,9 @@ def main() -> int:
 
         with zipfile.ZipFile(assets_dir / "glibc-arm64.zip") as zf:
             zf.extractall(glibc_dir)
+        for f in glibc_dir.iterdir():
+            if f.is_file():
+                os.chmod(f, 0o755)
         with zipfile.ZipFile(assets_dir / "language_server.zip") as zf:
             zf.extractall(bin_dir)
         ca_certs = root / "ca-certificates.crt"
@@ -62,27 +130,28 @@ def main() -> int:
             "TMPDIR": str(tmp_dir),
             "SSL_CERT_FILE": str(ca_certs),
             "LD_LIBRARY_PATH": str(glibc_dir),
+            "GLIBC_TUNABLES": "glibc.pthread.rseq=0",
             "PATH": "/usr/bin:/bin",
             "LANG": "C.UTF-8",
         }
 
         prefix = runner_prefix()
 
-        # 1. Print --help flags to verify binary executes cleanly under bundled glibc
-        print("=== [1] Checking language_server --help ===")
+        # 1. Verify binary starts under Android-matching seccomp-bpf filter
+        print("=== [1] Checking language_server --help under Android seccomp-bpf filter ===")
         help_res = subprocess.run(
             prefix + [str(ld_linux), "--library-path", str(glibc_dir), str(ls_bin), "--help"],
             env=env,
+            preexec_fn=install_android_seccomp_filter,
             capture_output=True,
             text=True,
             timeout=20,
         )
-        help_out = (help_res.stdout or "") + "\n" + (help_res.stderr or "")
-        for line in help_out.splitlines():
-            if any(k in line for k in ("port", "standalone", "csrf", "cert", "stdin", "web", "app_data", "host", "https", "http")):
-                print("  ", line)
+        print(f"[seccomp --help] returncode={help_res.returncode}")
+        if help_res.returncode < 0:
+            raise RuntimeError(f"Killed by signal {-help_res.returncode} under Android seccomp filter!")
 
-        # 2. Launch language_server with our app's exact flags
+        # 2. Launch language_server with our app's exact flags under Android seccomp-bpf filter
         port = alloc_port()
         cmd = prefix + [
             str(ld_linux),
@@ -95,12 +164,13 @@ def main() -> int:
             "--https_server_port", str(port),
             "--app_data_dir", "antigravity",
         ]
-        print(f"=== [2] Starting language_server on 127.0.0.1:{port} ===")
+        print(f"=== [2] Starting language_server on 127.0.0.1:{port} under Android seccomp-bpf ===")
         proc = subprocess.Popen(
             cmd,
             cwd=str(home_dir),
             env=env,
             stdin=subprocess.DEVNULL,
+            preexec_fn=install_android_seccomp_filter,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
