@@ -1,0 +1,29 @@
+# Gradle & Build outputs
+.gradle/
+build/
+app/build/
+local.properties
+*.apk
+*.aab
+*.ap_
+*.dex
+
+# Keystores & Secrets (NEVER commit signing keys or tokens)
+*.jks
+*.keystore
+*.p12
+*.pem
+*.key
+keystore.properties
+
+# Downloaded official runtime assets (fetched fresh by CI / scripts/fetch_official_runtime.py)
+app/src/main/assets/runtime/
+.runtime-cache/
+
+# IDE & OS files
+.idea/
+*.iml
+.DS_Store
+Thumbs.db
+__pycache__/
+*.pyc

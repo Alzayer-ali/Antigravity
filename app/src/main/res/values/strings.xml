@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Antigravity Clean</string>
+    <string name="status_initializing">Initializing secure runtime…</string>
+    <string name="status_starting_engine">Starting local Antigravity engine on 127.0.0.1…</string>
+    <string name="status_ready">Engine running</string>
+    <string name="status_error">Engine error</string>
+    <string name="action_show_logs">Logs</string>
+    <string name="action_restart">Restart</string>
+    <string name="notification_channel_name">Antigravity Local Engine</string>
+    <string name="notification_title">Antigravity Engine Active</string>
+    <string name="notification_text">Running isolated on 127.0.0.1</string>
+    <string name="notification_action_stop">Stop</string>
+</resources>

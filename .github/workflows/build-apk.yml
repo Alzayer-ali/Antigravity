@@ -1,0 +1,83 @@
+name: Build Hardened Antigravity APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      antigravity_url:
+        description: "Optional override URL (must be official storage.googleapis.com Linux ARM64 Antigravity.tar.gz)"
+        required: false
+        default: ""
+      build_type:
+        description: "Build variant"
+        required: true
+        default: "debug"
+        type: choice
+        options:
+          - debug
+          - release
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  security-and-build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout source code
+        uses: actions/checkout@v4
+
+      - name: Run pre-build security gate
+        run: python3 scripts/verify_apk_security.py
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.8"
+
+      - name: Fetch official Google Antigravity ARM64 & Debian ARM64 glibc runtime
+        env:
+          ANTIGRAVITY_URL: ${{ github.event.inputs.antigravity_url }}
+        run: python3 scripts/fetch_official_runtime.py
+
+      - name: Display runtime provenance manifest
+        run: cat app/src/main/assets/runtime/runtime-manifest.json
+
+      - name: Build APK
+        env:
+          APP_VERSION_CODE: ${{ github.run_number }}
+          APP_VERSION_NAME: 1.0.${{ github.run_number }}
+        run: |
+          if [ "${{ github.event.inputs.build_type }}" = "release" ]; then
+            gradle assembleRelease --no-daemon
+          else
+            gradle assembleDebug --no-daemon
+          fi
+
+      - name: Verify APK & publish SHA-256 summary
+        run: |
+          APK_PATH=$(find app/build/outputs/apk -name "*.apk" | head -n 1)
+          if [ -z "$APK_PATH" ]; then
+            echo "No APK produced!" >&2
+            exit 1
+          fi
+          python3 scripts/verify_apk_security.py "$APK_PATH"
+          sha256sum "$APK_PATH" > "${APK_PATH}.sha256"
+
+      - name: Upload APK and provenance artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: antigravity-clean-apk-${{ github.run_number }}
+          path: |
+            app/build/outputs/apk/**/*.apk
+            app/build/outputs/apk/**/*.sha256
+            app/src/main/assets/runtime/runtime-manifest.json
+          retention-days: 30
