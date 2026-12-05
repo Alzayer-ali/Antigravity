@@ -51,6 +51,11 @@ jobs:
       - name: Display runtime provenance manifest
         run: cat app/src/main/assets/runtime/runtime-manifest.json
 
+      - name: Run ARM64 runtime smoke test (QEMU aarch64)
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq qemu-user-static
+          python3 scripts/test_runtime_arm64.py
+
       - name: Build APK
         env:
           APP_VERSION_CODE: ${{ github.run_number }}
